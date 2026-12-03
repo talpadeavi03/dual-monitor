@@ -91,7 +91,8 @@ class VirtualDisplayManager:
             (v_x, v_y, 1.0, 0, False, [(self.monitor_name, v_mode_id, {})]),
         ]
 
-        param = GLib.Variant("(uua(iiduba(ssa{sv}))a{sv})", (serial, 2, logical_mons, {}))
+        # method=1 (TEMPORARY) applies immediately without triggering Mutter's revert dialog
+        param = GLib.Variant("(uua(iiduba(ssa{sv}))a{sv})", (serial, 1, logical_mons, {}))
         proxy.call_sync("ApplyMonitorsConfig", param, Gio.DBusCallFlags.NONE, -1, None)
         return True
 
@@ -131,7 +132,7 @@ class VirtualDisplayManager:
         logical_mons = [
             (0, 0, 1.0, 0, True, [(primary_name, prim_mode, {})]),
         ]
-        param = GLib.Variant("(uua(iiduba(ssa{sv}))a{sv})", (serial, 2, logical_mons, {}))
+        param = GLib.Variant("(uua(iiduba(ssa{sv}))a{sv})", (serial, 1, logical_mons, {}))
         proxy.call_sync("ApplyMonitorsConfig", param, Gio.DBusCallFlags.NONE, -1, None)
         return True
 

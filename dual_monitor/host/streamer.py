@@ -11,44 +11,64 @@ import signal
 import gi
 gi.require_version('Gst', '1.0')
 from gi.repository import Gio, GLib, Gst
+from .virtual_display import VirtualDisplayManager
 
 Gst.init(None)
 
 class HostStreamer:
-    def __init__(self, target_ip="192.168.99.2", target_port=1234, monitor_name="Virtual-1", codec="mjpeg", quality=80, bitrate=6000):
+    def __init__(self, target_ip="192.168.99.2", target_port=1234, monitor_name="Virtual-1", codec="mjpeg", quality=45, bitrate=6000, width=1366, height=768, position="right", manage_display=True):
         self.target_ip = target_ip
         self.target_port = target_port
         self.monitor_name = monitor_name
         self.codec = codec
         self.quality = quality
         self.bitrate = bitrate
+        self.width = width
+        self.height = height
+        self.position = position
+        self.manage_display = manage_display
         self.session_type = os.environ.get("XDG_SESSION_TYPE", "wayland").lower()
         self.running = True
+        self._loop = None
 
     def _setup_signal_handlers(self):
         def sig_handler(sig, frame):
-            print("\n[Host] Stopping streamer...")
+            print("\n[Host] Stopping streamer...", flush=True)
             self.running = False
-            sys.exit(0)
+            if self._loop and self._loop.is_running():
+                self._loop.quit()
         signal.signal(signal.SIGINT, sig_handler)
         signal.signal(signal.SIGTERM, sig_handler)
 
-    def _build_pipeline_string(self, node_id=None, x=1920, y=0, width=1366, height=768):
+    def _build_pipeline_string(self, node_id=None, x=1920, y=0):
+        # leaky=downstream queue drops stale frames immediately rather than lagging behind
         if self.session_type == "wayland":
-            # keepalive-time=16 ensures a continuous 60 FPS clock so the cursor never stutters
-            src = f"pipewiresrc path={node_id} do-timestamp=true keepalive-time=16 ! videoconvert ! video/x-raw,format=I420"
+            src = (
+                f"pipewiresrc path={node_id} do-timestamp=true keepalive-time=16 ! "
+                "queue max-size-buffers=1 leaky=downstream ! "
+                f"videoconvert n-threads=4 ! videoscale ! video/x-raw,format=I420,width={self.width},height={self.height}"
+            )
         else:
-            src = f"ximagesrc startx={x} starty={y} endx={x+width-1} endy={y+height-1} use-damage=false ! videoconvert ! video/x-raw,format=I420"
+            src = (
+                f"ximagesrc startx={x} starty={y} endx={x+self.width-1} endy={y+self.height-1} use-damage=false ! "
+                "queue max-size-buffers=1 leaky=downstream ! "
+                "videoconvert n-threads=4 ! video/x-raw,format=I420"
+            )
 
         if self.codec == "mjpeg":
-            # quality=45 keeps bandwidth ~12 Mbps on 100M Ethernet and decodes in <0.5ms on Core 2 Duo
-            enc = "jpegenc quality=45 idct-method=ifast ! rtpjpegpay"
+            enc = f"jpegenc quality={self.quality} idct-method=ifast ! rtpjpegpay"
         else:
-            enc = (
-                f"x264enc speed-preset=ultrafast tune=zerolatency bitrate={self.bitrate} "
-                "key-int-max=30 sliced-threads=true sync-lookahead=0 rc-lookahead=0 ! "
-                "h264parse config-interval=-1 ! rtph264pay config-interval=1 pt=96"
-            )
+            if Gst.ElementFactory.find("vah264enc"):
+                enc = (
+                    f"vah264enc bitrate={self.bitrate} key-int-max=30 b-frames=0 target-usage=7 ! "
+                    "h264parse config-interval=-1 ! rtph264pay config-interval=1 pt=96"
+                )
+            else:
+                enc = (
+                    f"x264enc speed-preset=ultrafast tune=zerolatency bitrate={self.bitrate} "
+                    "key-int-max=30 sliced-threads=true sync-lookahead=0 rc-lookahead=0 ! "
+                    "h264parse config-interval=-1 ! rtph264pay config-interval=1 pt=96"
+                )
 
         sink = f"udpsink host={self.target_ip} port={self.target_port} sync=false"
         return f"{src} ! {enc} ! {sink}"
@@ -97,10 +117,19 @@ class HostStreamer:
                 None
             ).unpack()[0]
         except Exception as e:
-            print(f"[Host] Error recording monitor {self.monitor_name}: {e}")
+            print(f"[Host] Error recording monitor {self.monitor_name}: {e}", flush=True)
+            if self.manage_display:
+                try:
+                    print(f"[Host] Re-enabling {self.monitor_name} at {self.width}x{self.height}...", flush=True)
+                    VirtualDisplayManager(self.monitor_name).enable_wayland(
+                        width=self.width, height=self.height, position=self.position
+                    )
+                except Exception as ve:
+                    print(f"[Host] Failed to re-enable {self.monitor_name}: {ve}", flush=True)
             return False
 
         loop = GLib.MainLoop()
+        self._loop = loop
         node_id_container = []
 
         def on_stream_added(connection, sender, path, iface, signal_name, params):
@@ -108,7 +137,7 @@ class HostStreamer:
             node_id_container.append(node_id)
             loop.quit()
 
-        bus.signal_subscribe(
+        sub_id = bus.signal_subscribe(
             "org.gnome.Mutter.ScreenCast",
             "org.gnome.Mutter.ScreenCast.Stream",
             "PipeWireStreamAdded",
@@ -122,16 +151,19 @@ class HostStreamer:
             session.call_sync("Start", None, Gio.DBusCallFlags.NONE, -1, None)
             loop.run()
         except Exception as e:
-            print(f"[Host] Error starting ScreenCast session: {e}")
+            print(f"[Host] Error starting ScreenCast session: {e}", flush=True)
             return False
+        finally:
+            self._loop = None
+            bus.signal_unsubscribe(sub_id)
 
-        if not node_id_container:
+        if not node_id_container or not self.running:
             return False
 
         node_id = node_id_container[0]
-        print(f"[Host] Connected to Wayland PipeWire node {node_id}")
+        print(f"[Host] Connected to Wayland PipeWire node {node_id}", flush=True)
         pipeline_str = self._build_pipeline_string(node_id=node_id)
-        print(f"[Host] Streaming via RTP-{self.codec.upper()} to {self.target_ip}:{self.target_port}...")
+        print(f"[Host] Streaming via RTP-{self.codec.upper()} to {self.target_ip}:{self.target_port}...", flush=True)
 
         pipe = Gst.parse_launch(pipeline_str)
         pipe.set_state(Gst.State.PLAYING)
@@ -139,13 +171,13 @@ class HostStreamer:
         bus_gst = pipe.get_bus()
         while self.running:
             msg = bus_gst.timed_pop_filtered(
-                1 * Gst.SECOND,
+                250 * Gst.MSECOND,
                 Gst.MessageType.ERROR | Gst.MessageType.EOS
             )
             if msg:
                 if msg.type == Gst.MessageType.ERROR:
                     err, debug = msg.parse_error()
-                    print(f"[Host] Stream error: {err}")
+                    print(f"[Host] Stream error: {err}", flush=True)
                 break
 
         pipe.set_state(Gst.State.NULL)

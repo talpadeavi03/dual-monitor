@@ -38,11 +38,12 @@ class GTKClientViewer:
             depay = 'rtpjpegdepay ! jpegdec'
         else:
             caps = 'application/x-rtp,encoding-name=H264,payload=96'
-            depay = 'rtph264depay ! h264parse ! avdec_h264'
+            depay = 'rtph264depay ! h264parse ! avdec_h264 max-threads=2'
 
         pipeline_str = (
-            f"udpsrc port={self.port} caps=\"{caps}\" ! "
-            f"{depay} ! videoconvert ! autovideosink sync=false"
+            f"udpsrc port={self.port} buffer-size=32768 caps=\"{caps}\" ! "
+            f"{depay} ! queue max-size-buffers=1 leaky=downstream ! "
+            "videoconvert n-threads=2 ! autovideosink sync=false max-lateness=5000000 qos=true"
         )
         return Gst.parse_launch(pipeline_str)
 

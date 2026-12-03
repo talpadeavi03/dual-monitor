@@ -34,7 +34,7 @@ def main():
     parser_host.add_argument("--fps", type=float, default=60.0, help="Refresh rate (default: 60.0)")
     parser_host.add_argument("--position", choices=["right", "left", "above", "below"], default="right", help="Position relative to primary display")
     parser_host.add_argument("--codec", choices=["mjpeg", "h264"], default="mjpeg", help="Video codec (default: mjpeg for legacy/low CPU)")
-    parser_host.add_argument("--quality", type=int, default=80, help="JPEG quality 1-100 (default: 80)")
+    parser_host.add_argument("--quality", type=int, default=45, help="JPEG quality 1-100 (default: 45 for locked 60 FPS on 100M link)")
     parser_host.add_argument("--no-virtual-display", action="store_true", help="Do not create or enable a virtual display, just stream")
 
     # Client command
@@ -75,7 +75,11 @@ def main():
             target_port=args.port,
             monitor_name=args.monitor,
             codec=args.codec,
-            quality=args.quality
+            quality=args.quality,
+            width=args.width,
+            height=args.height,
+            position=args.position,
+            manage_display=not args.no_virtual_display
         )
         streamer.start()
 
