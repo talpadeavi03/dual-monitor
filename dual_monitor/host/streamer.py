@@ -73,8 +73,46 @@ class HostStreamer:
         sink = f"udpsink host={self.target_ip} port={self.target_port} sync=false"
         return f"{src} ! {enc} ! {sink}"
 
+    def _ensure_virtual_display_wayland(self, bus):
+        if not self.manage_display:
+            return
+        try:
+            dc = Gio.DBusProxy.new_sync(
+                bus,
+                Gio.DBusProxyFlags.NONE,
+                None,
+                "org.gnome.Mutter.DisplayConfig",
+                "/org/gnome/Mutter/DisplayConfig",
+                "org.gnome.Mutter.DisplayConfig",
+                None,
+            )
+            serial, monitors, logical_monitors, _ = dc.call_sync(
+                "GetCurrentState", None, Gio.DBusCallFlags.NONE, -1, None
+            ).unpack()
+
+            active_ok = False
+            for lm in logical_monitors:
+                for mon in lm[5]:
+                    if mon[0] == self.monitor_name:
+                        # Check if active mode matches requested width x height
+                        for m in monitors:
+                            if m[0][0] == self.monitor_name:
+                                for mode in m[1]:
+                                    props = mode[6] if len(mode) > 6 else {}
+                                    if props.get("is-current") and mode[1] == self.width and mode[2] == self.height:
+                                        active_ok = True
+                                        break
+            if not active_ok:
+                print(f"[Host] Ensuring {self.monitor_name} is active at {self.width}x{self.height}...", flush=True)
+                VirtualDisplayManager(self.monitor_name).enable_wayland(
+                    width=self.width, height=self.height, position=self.position
+                )
+        except Exception as e:
+            print(f"[Host] Warning checking virtual display state: {e}", flush=True)
+
     def run_wayland_stream(self):
         bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        self._ensure_virtual_display_wayland(bus)
 
         screencast = Gio.DBusProxy.new_sync(
             bus,
