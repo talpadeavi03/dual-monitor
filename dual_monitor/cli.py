@@ -35,13 +35,20 @@ def main():
     parser_host.add_argument("--position", choices=["right", "left", "above", "below"], default="right", help="Position relative to primary display")
     parser_host.add_argument("--codec", choices=["mjpeg", "h264"], default="mjpeg", help="Video codec (default: mjpeg for legacy/low CPU)")
     parser_host.add_argument("--quality", type=int, default=45, help="JPEG quality 1-100 (default: 45 for locked 60 FPS on 100M link)")
+    parser_host.add_argument("--hw-cursor", choices=["auto", "on", "off"], default="auto", help="Forward native cursor metadata separately from video (default: auto)")
     parser_host.add_argument("--no-virtual-display", action="store_true", help="Do not create or enable a virtual display, just stream")
 
     # Client command
     parser_client = subparsers.add_parser("client", help="Run the Client receiver (displays screen)")
     parser_client.add_argument("--port", type=int, default=1234, help="Listening UDP port (default: 1234)")
+    parser_client.add_argument("--host-ip", default="192.168.99.1", help="Host IP for hardware cursor control (default: 192.168.99.1)")
     parser_client.add_argument("--codec", choices=["mjpeg", "h264"], default="mjpeg", help="Video codec (default: mjpeg)")
+    parser_client.add_argument("--width", type=int, default=1366, help="Host virtual screen width (default: 1366)")
+    parser_client.add_argument("--height", type=int, default=768, help="Host virtual screen height (default: 768)")
+    parser_client.add_argument("--sink", default="autovideosink", help="GStreamer video sink (e.g. autovideosink, ximagesink, xvimagesink)")
+    parser_client.add_argument("--no-hw-cursor", action="store_true", help="Disable separate hardware cursor forwarding")
     parser_client.add_argument("--windowed", action="store_true", help="Launch in windowed mode instead of fullscreen")
+    parser_client.add_argument("--kms", action="store_true", help="Bare-metal KMS direct scanout (no X11 or desktop app needed)")
 
     # Network command
     parser_net = subparsers.add_parser("network", help="Network configuration helper")
@@ -79,7 +86,8 @@ def main():
             width=args.width,
             height=args.height,
             position=args.position,
-            manage_display=not args.no_virtual_display
+            manage_display=not args.no_virtual_display,
+            hw_cursor=args.hw_cursor
         )
         streamer.start()
 
@@ -87,7 +95,13 @@ def main():
         receiver = ClientReceiver(
             port=args.port,
             codec=args.codec,
-            fullscreen=not args.windowed
+            fullscreen=not args.windowed,
+            kms=args.kms,
+            host_ip=args.host_ip,
+            hw_cursor=not args.no_hw_cursor,
+            src_width=args.width,
+            src_height=args.height,
+            video_sink=args.sink,
         )
         receiver.start()
 
